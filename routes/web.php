@@ -10,6 +10,8 @@ use App\Http\Controllers\Admin\NewsletterController;
 use App\Http\Controllers\Admin\PostController;
 use App\Http\Controllers\Admin\PriceController;
 use App\Http\Controllers\Admin\ProductController;
+use App\Http\Controllers\Admin\ScreenShareController;
+use App\Http\Controllers\Admin\ScreenShareSignalController;
 use App\Http\Controllers\Admin\SeoController;
 use App\Http\Controllers\Admin\SocialController;
 use App\Http\Controllers\Admin\TagController;
@@ -18,6 +20,7 @@ use App\Http\Controllers\BuyOrWaitController;
 use App\Http\Controllers\DealsController;
 use App\Http\Controllers\DropPriceController;
 use App\Http\Controllers\OgImageController;
+use App\Http\Controllers\PartyController;
 use App\Http\Controllers\PriceWatchController;
 use App\Http\Controllers\ProfileController;
 use App\Http\Controllers\PublicController;
@@ -111,6 +114,11 @@ Route::prefix('api/tools')->middleware(['throttle:tools'])->group(function () {
 Route::get('/watch/verify/{token}', [PriceWatchController::class, 'verify'])->name('watch.verify');
 Route::get('/watch/unsubscribe/{token}', [PriceWatchController::class, 'unsubscribe'])->name('watch.unsubscribe');
 
+// Watch party: the page a friend opens from the host's screen-share link. The token is
+// the only lock, so the page is noindex, no-store and sends no Referer. Its handshake
+// API lives in routes/api.php (stateless: polls never write a session row).
+Route::get('/party/{room:token}', [PartyController::class, 'show'])->middleware(NoIndex::class)->name('party.show');
+
 Route::post('/subscribe', [SubscriberController::class, 'store'])->name('subscribe');
 Route::get('/unsubscribe', [SubscriberController::class, 'showUnsubscribe'])->name('unsubscribe');
 Route::post('/unsubscribe', [SubscriberController::class, 'destroyByEmail'])->name('unsubscribe.email');
@@ -147,6 +155,19 @@ Route::prefix('admin')->name('admin.')->middleware(['auth', 'verified'])->group(
     Route::middleware(NoIndex::class)->group(function () {
         Route::get('tools/hls-downloader', [HlsDownloaderController::class, 'index'])->name('tools.hls-downloader');
         Route::get('tools/hls-downloader/proxy', [HlsDownloaderController::class, 'proxy'])->name('tools.hls-downloader.proxy');
+
+        // Screen share / watch party host console. Friends watch at /party/{token} (below);
+        // the console's handshake polls are the JSON routes under {room}/.
+        Route::get('tools/screen-share', [ScreenShareController::class, 'index'])->name('tools.screen-share.index');
+        Route::post('tools/screen-share', [ScreenShareController::class, 'store'])->name('tools.screen-share.store');
+        Route::get('tools/screen-share/{room}', [ScreenShareController::class, 'show'])->name('tools.screen-share.show');
+        Route::delete('tools/screen-share/{room}', [ScreenShareController::class, 'destroy'])->name('tools.screen-share.destroy');
+        Route::post('tools/screen-share/{room}/rotate', [ScreenShareController::class, 'rotate'])->name('tools.screen-share.rotate');
+        Route::post('tools/screen-share/{room}/signal', [ScreenShareSignalController::class, 'signal'])->name('tools.screen-share.signal');
+        Route::scopeBindings()->group(function () {
+            Route::post('tools/screen-share/{room}/viewers/{viewer}/offer', [ScreenShareSignalController::class, 'offer'])->name('tools.screen-share.offer');
+            Route::delete('tools/screen-share/{room}/viewers/{viewer}', [ScreenShareSignalController::class, 'remove'])->name('tools.screen-share.remove');
+        });
     });
 });
 

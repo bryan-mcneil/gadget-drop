@@ -8,7 +8,14 @@ export default defineConfig({
             // app.js   → public site core (Alpine + Livewire-driven), every page
             // tools.js → free-tool Alpine components, loaded only on /tools/* pages
             // app.jsx  → admin (Inertia/React, retained during the hybrid)
-            input: ['resources/css/app.css', 'resources/js/app.js', 'resources/js/tools.js', 'resources/js/app.jsx'],
+            // screen-share-viewer.js → the watch-party page (/party/{token}) only; plain DOM, no Alpine
+            input: [
+                'resources/css/app.css',
+                'resources/js/app.js',
+                'resources/js/tools.js',
+                'resources/js/app.jsx',
+                'resources/js/screen-share-viewer.js',
+            ],
             refresh: true,
         }),
         react(),

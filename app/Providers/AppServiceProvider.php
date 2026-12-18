@@ -62,6 +62,16 @@ class AppServiceProvider extends ServiceProvider
             ];
         });
 
+        // Watch-party viewer API (routes/api.php). A viewer polls about once a second
+        // while connecting and every 8 s once watching; the ceiling leaves room for a
+        // few friends behind one home IP. Joins are rarer, so they get their own cap.
+        RateLimiter::for('party', function (Request $request) {
+            return Limit::perMinute(240)->by('party:'.$request->ip());
+        });
+        RateLimiter::for('party-join', function (Request $request) {
+            return Limit::perMinute(12)->by('party-join:'.$request->ip());
+        });
+
         // Public Blade layout gets the same navigation data the admin (Inertia) does,
         // plus the live tracked-deals count for the header's Deals pill (one cached
         // read of the already-memoised DealsFeed; 0 hides the pill).

@@ -27,6 +27,10 @@ return Application::configure(basePath: dirname(__DIR__))
             'api.key' => ApiKeyMiddleware::class,
         ]);
 
+        // Screen-share SDP (offer/answer) is relayed byte-for-byte between two browsers;
+        // trimming it would strip its final CRLF before the other side parses it.
+        $middleware->trimStrings(except: ['sdp']);
+
         // X-Forwarded-For ONLY, deliberately narrower than Laravel's default
         // bitmask. url()/route() build every canonical and og:url from the
         // request host, so trusting X-Forwarded-Host would let a caller
