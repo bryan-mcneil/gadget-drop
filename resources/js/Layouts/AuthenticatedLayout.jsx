@@ -134,6 +134,11 @@ export default function AuthenticatedLayout({ header, children }) {
                                             HLS Downloader
                                         </Dropdown.Link>
                                         <Dropdown.Link
+                                            href={route('admin.tools.file-downloader')}
+                                        >
+                                            File Downloader
+                                        </Dropdown.Link>
+                                        <Dropdown.Link
                                             href={route('admin.tools.screen-share.index')}
                                         >
                                             Screen Share
@@ -281,6 +286,9 @@ export default function AuthenticatedLayout({ header, children }) {
                             </ResponsiveNavLink>
                             <ResponsiveNavLink href={route('admin.tools.hls-downloader')}>
                                 HLS Downloader
+                            </ResponsiveNavLink>
+                            <ResponsiveNavLink href={route('admin.tools.file-downloader')}>
+                                File Downloader
                             </ResponsiveNavLink>
                             <ResponsiveNavLink href={route('admin.tools.screen-share.index')}>
                                 Screen Share

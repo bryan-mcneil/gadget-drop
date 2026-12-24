@@ -198,6 +198,59 @@ class HlsDownloaderTest extends TestCase
         $this->assertStringContainsString('no-store', (string) $response->headers->get('Cache-Control'));
     }
 
+    /** @return array<string, array{string, string|null}> Content-Disposition => X-Hls-Upstream-Filename */
+    public static function dispositions(): array
+    {
+        return [
+            'quoted' => ['attachment; filename="clip one.mp4"', 'clip%20one.mp4'],
+            'token' => ['attachment; filename=archive.zip', 'archive.zip'],
+            'escaped quotes' => ['attachment; filename="say \"hi\".txt"', 'say%20%22hi%22.txt'],
+            'RFC 8187 wins over the plain name' => ["attachment; filename=\"fallback.pdf\"; filename*=UTF-8''%E2%82%AC%20rates.pdf", '%E2%82%AC%20rates.pdf'],
+            'ISO-8859-1' => ["attachment; filename*=iso-8859-1''caf%E9.txt", 'caf%C3%A9.txt'],
+            'a path is reduced to its name' => ['attachment; filename="../../etc/passwd"', 'passwd'],
+            'a Windows path too' => ['attachment; filename="C:\\\\temp\\\\x.bin"', 'x.bin'],
+            'control characters are dropped' => ["attachment; filename*=UTF-8''a%0D%0Ab.txt", 'ab.txt'],
+            'no name' => ['inline', null],
+            'only dots' => ['attachment; filename=".."', null],
+            'invalid UTF-8' => ["attachment; filename*=UTF-8''%FF%FE.txt", null],
+            'no header' => ['', null],
+        ];
+    }
+
+    #[DataProvider('dispositions')]
+    public function test_the_upstream_file_name_is_relayed_percent_encoded(string $disposition, ?string $relayed): void
+    {
+        Http::fake(['93.184.216.34/*' => Http::response('x', 206, array_filter([
+            'Content-Type' => 'video/mp4',
+            'Content-Range' => 'bytes 0-0/1000',
+            'Content-Disposition' => $disposition,
+        ]))]);
+
+        $response = $this->proxy('https://cdn.example.com/download/web/abc/file', ['Range' => 'bytes=0-0']);
+
+        $response->assertStatus(206)
+            // The upstream's own disposition never reaches the browser.
+            ->assertHeader('Content-Disposition', 'attachment');
+
+        $relayed === null
+            ? $response->assertHeaderMissing('X-Hls-Upstream-Filename')
+            : $response->assertHeader('X-Hls-Upstream-Filename', $relayed);
+    }
+
+    public function test_a_bounded_range_is_forwarded_as_asked(): void
+    {
+        Http::fake(['93.184.216.34/*' => Http::response(str_repeat('a', 16), 206, [
+            'Content-Range' => 'bytes 8388608-8388623/52428800',
+            'Content-Length' => '16',
+        ])]);
+
+        $this->proxy('https://cdn.example.com/big.zip', ['Range' => 'bytes=8388608-8388623'])
+            ->assertStatus(206)
+            ->assertHeader('Content-Range', 'bytes 8388608-8388623/52428800');
+
+        Http::assertSent(fn (UpstreamRequest $request) => $request->header('Range') === ['bytes=8388608-8388623']);
+    }
+
     public function test_the_admins_headers_are_forwarded_but_the_proxys_own_cannot_be_overridden(): void
     {
         Http::fake(['93.184.216.34/*' => Http::response('#EXTM3U', 200)]);

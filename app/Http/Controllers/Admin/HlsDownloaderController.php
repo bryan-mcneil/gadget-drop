@@ -116,7 +116,46 @@ class HlsDownloaderController extends Controller
             $headers['X-Hls-Upstream-Type'] = $type;
         }
 
+        // The File Downloader names the saved file from this. Percent-encoded UTF-8, since
+        // header values must be ASCII; the client decodes and sanitizes it again.
+        $filename = $this->dispositionFilename($upstream->header('Content-Disposition'));
+
+        if ($filename !== null) {
+            $headers['X-Hls-Upstream-Filename'] = rawurlencode($filename);
+        }
+
         return $headers;
+    }
+
+    /**
+     * The file name a Content-Disposition header suggests, reduced to its last path
+     * component. RFC 6266: an RFC 8187 `filename*` wins over a plain `filename`.
+     */
+    private function dispositionFilename(string $disposition): ?string
+    {
+        if (preg_match("/(?:^|;)\s*filename\*\s*=\s*([A-Za-z0-9!#$&+.^_`|~-]+)'[^']*'([^;\s]+)/i", $disposition, $match)) {
+            $name = rawurldecode($match[2]);
+
+            if (strcasecmp($match[1], 'utf-8') !== 0) {
+                // The only other charset RFC 8187 requires recipients to support.
+                $name = mb_convert_encoding($name, 'UTF-8', 'ISO-8859-1');
+            }
+        } elseif (preg_match('/(?:^|;)\s*filename\s*=\s*"((?:[^"\\\\]|\\\\.)*)"/i', $disposition, $match)) {
+            $name = (string) preg_replace('/\\\\(.)/s', '$1', $match[1]);
+        } elseif (preg_match('/(?:^|;)\s*filename\s*=\s*([^;\s"]+)/i', $disposition, $match)) {
+            $name = $match[1];
+        } else {
+            return null;
+        }
+
+        if (! mb_check_encoding($name, 'UTF-8')) {
+            return null;
+        }
+
+        // A name, never a path: drop directories and anything that is not printable.
+        $name = trim((string) preg_replace('/[\x00-\x1F\x7F]+/', '', basename(str_replace('\\', '/', $name))));
+
+        return $name === '' || $name === '.' || $name === '..' ? null : mb_substr($name, 0, 200);
     }
 
     /** @return array<string, string> */

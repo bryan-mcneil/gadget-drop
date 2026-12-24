@@ -3,6 +3,7 @@
 use App\Http\Controllers\Admin\CategoryController;
 use App\Http\Controllers\Admin\DailyDropController;
 use App\Http\Controllers\Admin\DashboardController;
+use App\Http\Controllers\Admin\FileDownloaderController;
 use App\Http\Controllers\Admin\HlsDownloaderController;
 use App\Http\Controllers\Admin\ImageController;
 use App\Http\Controllers\Admin\MarketProductController;
@@ -150,11 +151,14 @@ Route::prefix('admin')->name('admin.')->middleware(['auth', 'verified'])->group(
     Route::get('newsletter', [NewsletterController::class, 'index'])->name('newsletter.index');
     Route::post('newsletter/test', [NewsletterController::class, 'sendTest'])->name('newsletter.test');
     Route::post('newsletter/send-all', [NewsletterController::class, 'sendAll'])->name('newsletter.send-all');
-    // Admin-only HLS (.m3u8) to MP4 downloader. noindex on both routes, and never listed
-    // in config/tools.php, so it stays off /tools and out of the sitemap.
+    // Admin-only tools (HLS downloader, file downloader, screen share). noindex on every
+    // route, and never listed in config/tools.php, so they stay off /tools and out of the sitemap.
     Route::middleware(NoIndex::class)->group(function () {
         Route::get('tools/hls-downloader', [HlsDownloaderController::class, 'index'])->name('tools.hls-downloader');
         Route::get('tools/hls-downloader/proxy', [HlsDownloaderController::class, 'proxy'])->name('tools.hls-downloader.proxy');
+
+        // Large single files in parallel byte ranges (206). Shares the proxy route above.
+        Route::get('tools/file-downloader', [FileDownloaderController::class, 'index'])->name('tools.file-downloader');
 
         // Screen share / watch party host console. Friends watch at /party/{token} (below);
         // the console's handshake polls are the JSON routes under {room}/.

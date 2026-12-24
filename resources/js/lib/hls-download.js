@@ -1,10 +1,8 @@
 // HLS (.m3u8) → MP4 engine for the admin HLS Downloader (Pages/Admin/Tools/HlsDownloader.jsx).
 // Imported dynamically, so Mediabunny only loads when the tool is used.
 //
-// The browser reads the stream itself whenever the CDN allows it. When a host blocks
-// cross-origin reads, or refuses the request, the transport retries that host through
-// the admin proxy (HlsDownloaderController::proxy), which can also send the Referer,
-// cookies and user agent that fetch() is not allowed to set.
+// The browser reads the stream itself whenever the CDN allows it; lib/proxy-transport.js
+// (shared with the File Downloader) falls back to the admin proxy per host.
 import {
     BufferTarget,
     EncodedAudioPacketSource,
@@ -18,14 +16,10 @@ import {
     UrlSource,
     desc,
 } from 'mediabunny';
+import { ToolError, buildRequestHeaders, createTransport as createProxyTransport, parseHeaderLines } from './proxy-transport';
 
-/** A failure with a message written for the admin; never retried. */
-export class ToolError extends Error {
-    constructor(message) {
-        super(message);
-        this.name = 'ToolError';
-    }
-}
+// A ToolError carries a message written for the admin and is never retried.
+export { ToolError, buildRequestHeaders, parseHeaderLines };
 
 /** What a download's `done` promise rejects with after cancel(). */
 export class DownloadCanceledError extends Error {
@@ -37,8 +31,6 @@ export class DownloadCanceledError extends Error {
 
 // How much of a pasted URL is read to tell a playlist from a web page.
 const SNIFF_BYTES = 5 * 1024 * 1024;
-
-const NULL_BODY_STATUSES = new Set([101, 103, 204, 205, 304]);
 
 // DRM keys (FairPlay, Widevine, PlayReady) come from a license server, not the playlist,
 // and working around DRM is out of scope. Plain AES-128 with a key URI is ordinary HLS
@@ -63,184 +55,30 @@ const retryDelay = (attempts, error) => {
     return attempts <= 3 ? 2 ** (attempts - 1) : null;
 };
 
-/** "Name: value" per line. A header block copied from DevTools works as-is. */
-export function parseHeaderLines(text = '') {
-    const headers = {};
-
-    for (const line of text.split(/\r?\n/)) {
-        // HTTP/2 pseudo-headers (":authority: …") start with the separator itself.
-        const separator = line.indexOf(':', line.startsWith(':') ? 1 : 0);
-        const name = separator > 0 ? line.slice(0, separator).trim() : '';
-        const value = separator > 0 ? line.slice(separator + 1).trim() : '';
-
-        if (name && value) {
-            headers[name] = value;
-        }
-    }
-
-    return headers;
-}
-
-/** The headers the proxy sends upstream: Referer (plus the Origin a player's fetch would send) and the extras. */
-export function buildRequestHeaders(referer = '', extra = '') {
-    const headers = {};
-    const trimmed = referer.trim();
-
-    if (trimmed) {
-        headers.Referer = trimmed;
-
-        try {
-            const { origin } = new URL(trimmed);
-
-            if (origin !== 'null') {
-                headers.Origin = origin;
-            }
-        } catch {
-            // Not a URL; send the Referer as typed.
-        }
-    }
-
-    return { ...headers, ...parseHeaderLines(extra) };
-}
-
-function encodeHeaders(headers) {
-    if (Object.keys(headers).length === 0) {
-        return null;
-    }
-
-    let binary = '';
-    new TextEncoder().encode(JSON.stringify(headers)).forEach((byte) => {
-        binary += String.fromCharCode(byte);
-    });
-
-    return btoa(binary);
-}
-
 /**
- * The fetch() Mediabunny's UrlSource uses (`fetchFn`) for every playlist, key and segment.
- * Settings are read per request, so a changed Referer applies to the next request. Which
- * route works is remembered per origin.
+ * The fetch() Mediabunny's UrlSource uses (`fetchFn`) for every playlist, key and segment:
+ * the shared transport, plus a DRM check on every media playlist before Mediabunny parses it.
  *
- * @param {{ proxyUrl: string, getSettings: () => { mode: 'auto'|'proxy'|'direct', referer: string, extraHeaders: string },
- *           onRoute?: (origin: string, route: 'direct'|'proxy') => void, onBytes?: (count: number) => void }} options
+ * @param {Parameters<typeof createProxyTransport>[0]} options
  */
-export function createTransport({ proxyUrl, getSettings, onRoute = () => {}, onBytes = () => {} }) {
-    const routes = new Map();
+export function createTransport(options) {
+    const transport = createProxyTransport(options);
 
-    async function viaProxy(url, init, encodedHeaders) {
-        const headers = { 'X-Hls-Proxy': '1' };
-        const range = new Headers(init.headers ?? {}).get('Range');
+    return {
+        async fetch(input, init = {}) {
+            const response = await transport.fetch(input, init);
+            const claimedType = (response.viaServer ? response.headers.get('X-Hls-Upstream-Type') : response.headers.get('Content-Type')) ?? '';
 
-        if (range) {
-            headers.Range = range;
-        }
-
-        if (encodedHeaders) {
-            headers['X-Hls-Headers'] = encodedHeaders;
-        }
-
-        const response = await fetch(`${proxyUrl}?url=${encodeURIComponent(url)}`, {
-            headers,
-            signal: init.signal,
-            credentials: 'same-origin',
-        });
-
-        // The proxy never redirects; an expired session does (to the login page).
-        if (response.redirected) {
-            throw new ToolError('Your admin session has expired. Reload this page and log in again.');
-        }
-
-        if (response.headers.get('X-Hls-Proxy-Error')) {
-            const payload = await response.json().catch(() => ({}));
-            throw new ToolError(payload.message || `The server could not fetch ${url}.`);
-        }
-
-        return response;
-    }
-
-    function wrap(response, requestedUrl, viaServer) {
-        const body = response.body && !NULL_BODY_STATUSES.has(response.status)
-            ? response.body.pipeThrough(new TransformStream({
-                transform(chunk, controller) {
-                    onBytes(chunk.byteLength);
-                    controller.enqueue(chunk);
-                },
-            }))
-            : null;
-
-        const wrapped = new Response(body, {
-            status: response.status,
-            statusText: response.statusText,
-            headers: response.headers,
-        });
-
-        // Mediabunny resolves relative playlist paths against response.url once
-        // response.redirected is set, so a proxied response must report the upstream URL.
-        const finalUrl = viaServer ? response.headers.get('X-Hls-Final-Url') || requestedUrl : response.url || requestedUrl;
-
-        Object.defineProperties(wrapped, {
-            url: { value: finalUrl },
-            redirected: { value: viaServer ? finalUrl !== requestedUrl : response.redirected },
-            // Same-origin: every header is readable, which is what 'basic' tells Mediabunny.
-            type: { value: viaServer ? 'basic' : response.type },
-        });
-
-        return wrapped;
-    }
-
-    async function transportFetch(input, init = {}) {
-        const url = typeof input === 'string' ? input : input instanceof URL ? input.href : input.url;
-        const { origin } = new URL(url);
-        const { mode, referer, extraHeaders } = getSettings();
-        const encodedHeaders = mode === 'direct' ? null : encodeHeaders(buildRequestHeaders(referer, extraHeaders));
-
-        // Browsers cannot send a Referer, cookies or a user agent of our choosing, so any
-        // custom header means the server has to make the request.
-        let route = mode === 'proxy' || encodedHeaders ? 'proxy' : mode === 'direct' ? 'direct' : routes.get(origin) ?? 'direct';
-        let response = null;
-
-        if (route === 'direct') {
-            try {
-                response = await fetch(url, { ...init, mode: 'cors', credentials: 'omit', referrerPolicy: 'no-referrer' });
-            } catch (error) {
-                if (error?.name === 'AbortError' || mode === 'direct') {
-                    throw error;
+            // Media playlists are where encryption is declared.
+            if (response.ok && (/\.m3u8?$/i.test(new URL(response.url).pathname) || /mpegurl/i.test(claimedType))) {
+                if (isDrmProtected(await response.clone().text())) {
+                    throw new ToolError(DRM_MESSAGE);
                 }
-
-                route = 'proxy'; // blocked by CORS (or mixed content), or the network failed
             }
 
-            // 401/403 to the browser is usually hotlink protection; the server may still get in.
-            if (response && mode === 'auto' && (response.status === 401 || response.status === 403)) {
-                response.body?.cancel().catch(() => {});
-                response = null;
-                route = 'proxy';
-            }
-        }
-
-        if (route === 'proxy') {
-            response = await viaProxy(url, init, encodedHeaders);
-        }
-
-        if (routes.get(origin) !== route) {
-            routes.set(origin, route);
-            onRoute(origin, route);
-        }
-
-        const wrapped = wrap(response, url, route === 'proxy');
-        const claimedType = (route === 'proxy' ? response.headers.get('X-Hls-Upstream-Type') : response.headers.get('Content-Type')) ?? '';
-
-        // Media playlists are where encryption is declared; check each one before Mediabunny parses it.
-        if (wrapped.ok && (/\.m3u8?$/i.test(new URL(wrapped.url).pathname) || /mpegurl/i.test(claimedType))) {
-            if (isDrmProtected(await wrapped.clone().text())) {
-                throw new ToolError(DRM_MESSAGE);
-            }
-        }
-
-        return wrapped;
-    }
-
-    return { fetch: transportFetch };
+            return response;
+        },
+    };
 }
 
 export function parseHttpUrl(raw) {
@@ -478,7 +316,8 @@ export async function inspect(rawUrl, transport) {
         return { kind: 'page', pageUrl: finalUrl, title: pageTitle(text), playlists: findPlaylists(text, finalUrl) };
     }
 
-    throw new ToolError('That URL is neither an HLS playlist (.m3u8) nor a web page.');
+    throw new ToolError('That URL is neither an HLS playlist (.m3u8) nor a web page. For a plain file '
+        + '(a .mp4, .zip and so on), use the File Downloader instead.');
 }
 
 export function sanitizeFileName(name) {
